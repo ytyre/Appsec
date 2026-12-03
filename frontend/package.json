@@ -1,0 +1,8 @@
+{
+  "name": "hardened-frontend-reference",
+  "private": true,
+  "version": "1.0.0",
+  "scripts": {
+    "build": "mkdir -p dist && echo '<h1>Hardened Frontend</h1>' > dist/index.html"
+  }
+}

@@ -1,0 +1,105 @@
+name: AppSec Security Pipeline
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
+
+permissions:
+  contents: read
+  security-events: write
+
+jobs:
+  secret-detection:
+    name: Gitleaks (Secret Scanning)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  sast-semgrep:
+    name: Semgrep (SAST)
+    runs-on: ubuntu-latest
+    container:
+      image: semgrep/semgrep:1.99.0
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run Semgrep
+        run: |
+          semgrep scan \
+            --config p/owasp-top-ten \
+            --config p/python \
+            --config p/fastapi \
+            --config p/typescript \
+            --config p/react \
+            --config p/dockerfile \
+            --severity ERROR \
+            --sarif --output=semgrep.sarif \
+            --error \
+            --exclude="tests/" \
+            --exclude="node_modules/"
+      - if: always()
+        uses: github/codeql-action/upload-sarif@v4
+        with:
+          sarif_file: semgrep.sarif
+
+  sca-and-containers:
+    name: Trivy (SCA & Docker Images)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Scan Dependencies (SCA)
+        run: |
+          docker run --rm -v "$PWD":/work -w /work aquasec/trivy:0.58.1 \
+            fs --severity CRITICAL,HIGH --ignore-unfixed --exit-code 1 .
+
+      - name: Build Images
+        run: |
+          docker build -t ctf-backend:ci ./backend
+          docker build -t ctf-frontend:ci ./frontend
+
+      - name: Scan Backend Image (SARIF + Fail on CRITICAL)
+        run: |
+          docker run --rm \
+            -v /var/run/docker.sock:/var/run/docker.sock \
+            -v "$PWD":/work -w /work \
+            aquasec/trivy:0.58.1 \
+            image --format sarif --output trivy-backend.sarif \
+            --severity CRITICAL,HIGH --ignore-unfixed ctf-backend:ci
+          docker run --rm \
+            -v /var/run/docker.sock:/var/run/docker.sock \
+            aquasec/trivy:0.58.1 \
+            image --severity CRITICAL --ignore-unfixed --exit-code 1 ctf-backend:ci
+
+      - name: Scan Frontend Image (SARIF + Fail on CRITICAL)
+        run: |
+          docker run --rm \
+            -v /var/run/docker.sock:/var/run/docker.sock \
+            -v "$PWD":/work -w /work \
+            aquasec/trivy:0.58.1 \
+            image --format sarif --output trivy-frontend.sarif \
+            --severity CRITICAL,HIGH --ignore-unfixed ctf-frontend:ci
+          docker run --rm \
+            -v /var/run/docker.sock:/var/run/docker.sock \
+            aquasec/trivy:0.58.1 \
+            image --severity CRITICAL --ignore-unfixed --exit-code 1 ctf-frontend:ci
+
+      - name: Upload Backend SARIF
+        if: always() && hashFiles('trivy-backend.sarif') != ''
+        uses: github/codeql-action/upload-sarif@v4
+        with:
+          sarif_file: trivy-backend.sarif
+          category: trivy-backend
+
+      - name: Upload Frontend SARIF
+        if: always() && hashFiles('trivy-frontend.sarif') != ''
+        uses: github/codeql-action/upload-sarif@v4
+        with:
+          sarif_file: trivy-frontend.sarif
+          category: trivy-frontend
